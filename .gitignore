@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 .devcontainer/*.log
 jarvis.log
+
+node_modules/
+package-lock.json

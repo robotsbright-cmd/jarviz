@@ -25,6 +25,7 @@ ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
 MEM = ROOT / "memory"
 WORK = ROOT / "workspace"
+SCENES_FILE = WORK / "scene3d_state.json"
 
 DEFAULTS = {
     "host": "127.0.0.1",
@@ -172,6 +173,146 @@ def build_graph():
     return {"nodes": nodes, "links": links, "counts": counts}
 
 
+# ----------------------------------------------------------------- 3D house & 3D task builder
+LEAD = r"^\s*(?:please\s+|can you\s+|could you\s+|jarvis[, ]+)*"
+HOUSE_RE = re.compile(
+    LEAD
+    + r"(?:b(?:u|ui)l?id|create|make|generate|construct|design)\b.*\b3d\b.*\bhouse(?:\s+plan)?\b(?:\s+(?:in|style|for)\s+(.+?))?\s*[.?!]*$",
+    re.I,
+)
+TASK3D_RE = re.compile(
+    LEAD
+    + r"(?:b(?:u|ui)l?id|create|make|add|generate)\b.*\b3d\s+tasks?(?:\s+called|\s+named|\s*:)?\s*(.+?)\s*[.?!]*$",
+    re.I,
+)
+
+
+def load_scene3d():
+    if SCENES_FILE.exists():
+        try:
+            data = json.loads(SCENES_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data.setdefault("house", None)
+                data.setdefault("tasks", [])
+                return data
+        except Exception:
+            pass
+    return {"house": None, "tasks": []}
+
+
+def save_scene3d(data):
+    SCENES_FILE.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def default_house_parts(style):
+    s = (style or "modern").strip().lower()
+    accent = "#f2b63d" if "warm" in s or "rustic" in s or "scandi" in s else "#3df2d0"
+    wall = "#8fa8b2" if "brutalist" in s or "concrete" in s else "#c9fbf2"
+    return {
+        "style": style or "modern",
+        "parts": [
+            {"id": "foundation", "label": "Foundation", "pos": [0, -0.9, 0], "size": [4.2, 0.25, 3.2], "color": "#4a6068"},
+            {"id": "main_body", "label": "Main Structure", "pos": [0, 0.0, 0], "size": [3.8, 1.6, 2.8], "color": wall},
+            {"id": "roof", "label": "Roof / Terrace", "pos": [0, 1.05, 0], "size": [4.2, 0.35, 3.2], "color": accent},
+            {"id": "porch", "label": "Entry Deck", "pos": [0, -0.75, 2.1], "size": [2.2, 0.2, 1.0], "color": "#58d08a"},
+        ],
+    }
+
+
+def extract_json_obj(raw):
+    cleaned = re.sub(r"(?s)<think>.*?(</think>|$)", "", raw or "").strip()
+    cleaned = re.sub(r"^```\w*\n|\n```$", "", cleaned).strip()
+    m = re.search(r"\{.*\}", cleaned, re.S)
+    if not m:
+        return None
+    try:
+        return json.loads(m.group(0))
+    except Exception:
+        return None
+
+
+def build_3d_house_spec(style):
+    style_label = (style or "modern").strip()
+    fallback = default_house_parts(style_label)
+    try:
+        raw = ollama_text(
+            "You output ONLY valid JSON (no markdown, no explanation) describing a 3D house layout "
+            "using 3D boxes with keys: style (string) and parts (list of objects with id, label, "
+            "pos [x,y,z] around -2..2, size [w,h,d] around 0.2..4, color hex string).",
+            f"Design a 3D house in style: {style_label}. Include foundation, walls/rooms, windows/terrace, and roof.",
+            timeout=90,
+        )
+        parsed = extract_json_obj(raw)
+        if parsed and isinstance(parsed.get("parts"), list) and parsed["parts"]:
+            valid_parts = []
+            for i, pt in enumerate(parsed["parts"][:12]):
+                if not isinstance(pt, dict):
+                    continue
+                pos = pt.get("pos")
+                size = pt.get("size")
+                if isinstance(pos, list) and len(pos) == 3 and isinstance(size, list) and len(size) == 3:
+                    valid_parts.append({
+                        "id": str(pt.get("id") or f"part_{i}"),
+                        "label": str(pt.get("label") or f"Part {i+1}"),
+                        "pos": [float(pos[0]), float(pos[1]), float(pos[2])],
+                        "size": [max(0.1, float(size[0])), max(0.1, float(size[1])), max(0.1, float(size[2]))],
+                        "color": str(pt.get("color") or "#3df2d0"),
+                    })
+            if valid_parts:
+                return {"style": str(parsed.get("style") or style_label), "parts": valid_parts}
+    except Exception:
+        pass
+    return fallback
+
+
+def build_3d_task_spec(title, index):
+    clean_title = title.strip().rstrip(".!?")
+    angles = [0.0, 0.9, 1.8, 2.7, 3.6, 4.5, 5.4]
+    ang = angles[index % len(angles)]
+    radius = 1.8 + (index // len(angles)) * 0.65
+    y = ((index % 3) - 1) * 0.55
+    return {
+        "id": f"task3d-{index+1}-{slug(clean_title)[:20]}",
+        "title": clean_title,
+        "status": "active",
+        "pos": [round(radius * 0.85, 2) if False else round(radius * __import__("math").cos(ang), 2),
+                round(y, 2),
+                round(radius * __import__("math").sin(ang), 2)],
+        "size": [0.55, 0.55, 0.55],
+        "color": "#f2b63d",
+    }
+
+
+def handle_3d_intent(send, text):
+    mh = HOUSE_RE.match(text)
+    if mh:
+        style = (mh.group(1) or "modern").strip()
+        house = build_3d_house_spec(style)
+        scene = load_scene3d()
+        scene["house"] = house
+        save_scene3d(scene)
+        save_note(f"3D House ({house['style']}) built with {len(house['parts'])} structural parts.", kind="worlds")
+        send({"scene3d": scene})
+        send({"reflex": True, "t": f"Built a {house['style']} 3D house with {len(house['parts'])} parts in the 3D scene."})
+        send({"done": True})
+        return True
+
+    mt = TASK3D_RE.match(text)
+    if mt:
+        task_name = mt.group(1).strip()
+        scene = load_scene3d()
+        task = build_3d_task_spec(task_name, len(scene.get("tasks", [])))
+        scene.setdefault("tasks", []).append(task)
+        save_scene3d(scene)
+        save_note(f"3D Task: {task['title']} [status: {task['status']}]", kind="notes")
+        send({"task3d": task, "scene3d": scene})
+        send({"reflex": True, "t": f"Added 3D task: {task['title']}."})
+        send({"done": True})
+        return True
+
+    return False
+
+
 # ----------------------------------------------------------------- reflexes
 def reflex(text):
     """Instant answers that never need the model."""
@@ -292,8 +433,6 @@ def file_intent(text):
 
 
 # ----------------------------------------------------------------- email: write, send, or hold
-# The model only WRITES the draft. Whether it is sent by itself or held for your "approve" is
-# decided by plain rules in email_tools.assess(), never by the model, and never by email contents.
 def ollama_text(system, user, timeout=300):
     model, models = pick_model()
     if models is None:
@@ -427,7 +566,9 @@ def stream_chat(handler, messages, use_reflex=True):
         send({"done": True})
         return
 
-    if use_reflex:   # "approve" / "discard" for a held email, and "send an email to ... saying ..."
+    if use_reflex:
+        if handle_3d_intent(send, last_user):
+            return
         verdict = email_tools.approval(last_user)
         if verdict:
             return email_decision(send, verdict)
@@ -554,6 +695,8 @@ class Handler(BaseHTTPRequestHandler):
                                "name": CFG["assistant_name"], "user": CFG["user_name"]})
         if path == "/api/graph":
             return self._json(build_graph())
+        if path == "/api/scene3d":
+            return self._json(load_scene3d())
         if path == "/api/file":
             name = (parse_qs(urlparse(self.path).query).get("name") or [""])[0]
             f = (WORK / name).resolve()

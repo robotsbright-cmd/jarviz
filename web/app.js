@@ -119,6 +119,8 @@ async function ask(text){
           resumeMic();
           return;
         }
+        if(d.scene3d){ scene3dData = d.scene3d; }
+        if(d.task3d && d.scene3d){ scene3dData = d.scene3d; }
         if(d.open){
           const p = say("", "a"), a = document.createElement("a");
           a.href = d.open; a.target = "_blank"; a.rel = "noopener";
@@ -624,7 +626,17 @@ function isClosedFist(lm){
   if(hands.length >= 2){
     const p1 = hands[0][9], p2 = hands[1][9];
     const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
-    handZoom = Math.max(0.65, Math.min(1.65, 0.5 + dist * 2.1));
+    if(typeof window.__prevTwoHandDist === "number"){
+      const delta = (dist - window.__prevTwoHandDist) * 3.2;
+      clampScene3dZoom(scene3dZoom + delta);
+      const handsEl = $("#t-hands");
+      if(handsEl && handsEl.lastElementChild){
+        handsEl.lastElementChild.textContent = `on (${Math.round(scene3dZoom * 100)}%)`;
+      }
+    }
+    window.__prevTwoHandDist = dist;
+  }else{
+    window.__prevTwoHandDist = null;
   }
 
   for(const lm of hands){
@@ -658,6 +670,136 @@ function isClosedFist(lm){
     }
   }
 })();
+
+
+let scene3dData = { house: null, tasks: [] };
+const s3Canvas = document.getElementById("scene3d");
+const s3Ctx = s3Canvas ? s3Canvas.getContext("2d") : null;
+function resizeScene3d(){
+  if(!s3Canvas) return;
+  const d = devicePixelRatio || 1;
+  s3Canvas.width = Math.max(1, innerWidth * d);
+  s3Canvas.height = Math.max(1, innerHeight * d);
+}
+addEventListener("resize", resizeScene3d);
+resizeScene3d();
+
+fetch("/api/scene3d").then(r => r.ok ? r.json() : null).then(d => {
+  if(d && (d.house || (d.tasks && d.tasks.length))) scene3dData = d;
+}).catch(() => {});
+
+function project3D(x, y, z, yaw, pitch, scale, cx, cy){
+  const cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
+  const cpitch = Math.cos(pitch), spitch = Math.sin(pitch);
+  const x1 = x * cyaw - z * syaw;
+  const z1 = x * syaw + z * cyaw;
+  const y2 = y * cpitch - z1 * spitch;
+  const z2 = y * spitch + z1 * cpitch;
+  const persp = 5.5 / Math.max(1.5, 5.5 + z2);
+  return [cx + x1 * scale * persp, cy - y2 * scale * persp, z2];
+}
+
+function drawBox3D(ctx, pos, size, color, yaw, pitch, scale, cx, cy, alpha = 0.25){
+  const [px, py, pz] = pos;
+  const [sx, sy, sz] = size;
+  const corners = [
+    [-sx/2, -sy/2, -sz/2], [sx/2, -sy/2, -sz/2], [sx/2, sy/2, -sz/2], [-sx/2, sy/2, -sz/2],
+    [-sx/2, -sy/2,  sz/2], [sx/2, -sy/2,  sz/2], [sx/2, sy/2,  sz/2], [-sx/2, sy/2,  sz/2],
+  ].map(([dx, dy, dz]) => project3D(px + dx, py + dy, pz + dz, yaw, pitch, scale, cx, cy));
+
+  const faces = [
+    [0,1,2,3], [4,5,6,7], [0,1,5,4], [2,3,7,6], [1,2,6,5], [0,3,7,4]
+  ].map(idx => ({ idx, z: idx.reduce((a, i) => a + corners[i][2], 0) / 4 }))
+   .sort((a, b) => b.z - a.z);
+
+  ctx.save();
+  for(const f of faces){
+    ctx.beginPath();
+    f.idx.forEach((k, i) => i === 0 ? ctx.moveTo(corners[k][0], corners[k][1]) : ctx.lineTo(corners[k][0], corners[k][1]));
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = alpha;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = Math.min(0.9, alpha + 0.35);
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+(function scene3dLoop(t = 0){
+  requestAnimationFrame(scene3dLoop);
+  if(!s3Ctx || !s3Canvas) return;
+  const dpr = devicePixelRatio || 1;
+  s3Ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  s3Ctx.clearRect(0, 0, innerWidth, innerHeight);
+
+  const house = scene3dData && scene3dData.house;
+  const tasks = (scene3dData && scene3dData.tasks) || [];
+  if(!house && !tasks.length) return;
+
+  const yaw = t * 0.00055;
+  const pitch = 0.32;
+  const zoom = typeof scene3dZoom === "number" ? scene3dZoom : 1.0;
+  const scale = Math.min(innerWidth, innerHeight) * 0.11 * zoom;
+  const cx = innerWidth * 0.5;
+  const cy = innerHeight * 0.42;
+
+  if(house && Array.isArray(house.parts)){
+    for(const part of house.parts){
+      drawBox3D(s3Ctx, part.pos, part.size, part.color || "#3df2d0", yaw, pitch, scale, cx, cy, 0.22);
+    }
+    s3Ctx.save();
+    s3Ctx.fillStyle = "#c9fbf2";
+    s3Ctx.font = "11px ui-monospace,monospace";
+    s3Ctx.fillText(`3D HOUSE // ${String(house.style || "MODERN").toUpperCase()}`, 24, 104);
+    s3Ctx.restore();
+  }
+
+  tasks.forEach((task, i) => {
+    drawBox3D(s3Ctx, task.pos, task.size || [0.5, 0.5, 0.5], task.color || "#f2b63d", yaw, pitch, scale, cx, cy, 0.35);
+    const [tx, ty] = project3D(task.pos[0], task.pos[1] + 0.45, task.pos[2], yaw, pitch, scale, cx, cy);
+    s3Ctx.save();
+    s3Ctx.fillStyle = "#f2b63d";
+    s3Ctx.font = "10px ui-monospace,monospace";
+    s3Ctx.fillText(`[3D TASK ${i + 1}] ${String(task.title || "").slice(0, 26)}`, tx - 30, ty);
+    s3Ctx.restore();
+  });
+})();
+
+
+let scene3dZoom = 1.0;
+
+function clampScene3dZoom(z){
+  scene3dZoom = Math.max(0.5, Math.min(3.5, z));
+}
+
+addEventListener("wheel", e => {
+  if(!scene3dData || (!scene3dData.house && !(scene3dData.tasks && scene3dData.tasks.length))) return;
+  clampScene3dZoom(scene3dZoom + (e.deltaY < 0 ? 0.14 : -0.14));
+}, { passive: true });
+
+addEventListener("keydown", e => {
+  if(document.activeElement && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName)) return;
+  if(e.key === "+" || e.key === "=") clampScene3dZoom(scene3dZoom + 0.18);
+  else if(e.key === "-" || e.key === "_") clampScene3dZoom(scene3dZoom - 0.18);
+  else if(e.key === "0") scene3dZoom = 1.0;
+});
+
+async function enableWebcamFor3D(){
+  const ok = await openCamStream();
+  if(ok){
+    setTogUI("#t-eyes", true);
+    document.body.classList.add("eyes");
+    if(!handEnabled){
+      handEnabled = true;
+      setTogUI("#t-hands", true);
+      ensureHandLandmarker();
+    }
+  }
+  return ok;
+}
 
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);
 say("Systems online. Ask me anything, or say “remember …” to teach me something.");
