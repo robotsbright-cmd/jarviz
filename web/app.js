@@ -1031,6 +1031,25 @@ if($("#doc-close")){
   };
 }
 
+
+if(typeof window.__jarvisDocHookInstalled === "undefined"){
+  window.__jarvisDocHookInstalled = true;
+  const __baseSay = typeof say === "function" ? say : null;
+  if(__baseSay){
+    say = function(text, cls){
+      const node = __baseSay(text, cls);
+      if(typeof text === "string" && typeof window.openJarvisDocWindow === "function"){
+        if(text.startsWith("I wrote an email to ")){
+          window.openJarvisDocWindow("EMAIL DRAFT", text);
+        }else if(/^Created file /i.test(text) || /^Wrote file /i.test(text)){
+          window.openJarvisDocWindow("CREATED FILE", text);
+        }
+      }
+      return node;
+    };
+  }
+}
+
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);
 say("Systems online. Ask me anything, or say “remember …” to teach me something.");
 })();
