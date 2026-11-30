@@ -72,13 +72,19 @@ function stopSpeaking(){
   micHoldUntil = Date.now() + 500;
 }
 function isEcho(t){
+  if(state.speaking || Date.now() < micHoldUntil) return true;
   const now = Date.now();
-  while(spokenLog.length && now - spokenLog[0].t > 20000) spokenLog.shift();
-  const words = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(Boolean);
-  const heard = words(t);
-  if(spokenLog.length === 0 || heard.length < 6) return false;
-  const said = new Set(words(spokenLog.map(x => x.text).join(" ")));
-  return heard.filter(w => said.has(w)).length / heard.length >= 0.8;
+  while(spokenLog.length && now - spokenLog[0].t > 12000) spokenLog.shift();
+  const normText = s => s.toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  const heardNorm = normText(t);
+  if(!heardNorm || spokenLog.length === 0) return false;
+  const saidNorm = normText(spokenLog.map(x => x.text).join(" "));
+  if(heardNorm.length >= 8 && saidNorm.includes(heardNorm)) return true;
+  const heard = heardNorm.split(" ");
+  if(heard.length < 3) return false;
+  const said = new Set(saidNorm.split(" "));
+  const overlap = heard.filter(w => said.has(w)).length / heard.length;
+  return overlap >= 0.75;
 }
 
 /* ---------------------------------------------------------- ask */
@@ -165,10 +171,18 @@ const FATAL = ["not-allowed","service-not-allowed","audio-capture","network"];
 const micBtn = $("#mic");
 function micUI(){ micBtn.classList.toggle("on", state.hands); micBtn.textContent = state.hands ? "LIVE" : "MIC"; }
 function startListening(){
-  if(!rec || !state.hands || listening || busy || state.speaking) return;
+  if(!rec || !state.hands || listening || busy) return;
+  if(state.speaking){ setTimeout(startListening, 250); return; }
   const wait = micHoldUntil - Date.now();
-  if(wait > 0){ setTimeout(startListening, wait + 60); return; }
-  try{ rec.start(); listening = true; setState("listening"); }catch(e){}
+  if(wait > 0){ setTimeout(startListening, wait + 80); return; }
+  try{
+    rec.start();
+    listening = true;
+    if(!state.speaking) setState("listening");
+  }catch(e){
+    listening = false;
+    if(state.hands) setTimeout(startListening, 500);
+  }
 }
 function resumeMic(){ if(state.hands) setTimeout(startListening, 350); }
 if(SR){
@@ -621,6 +635,14 @@ function isClosedFist(lm){
   try{ res = handLandmarker.detectForVideo(camEl, ts); }catch(_){ return; }
 
   const hands = (res && res.landmarks) || [];
+
+  if(hands.length >= 2 && isClosedFist(hands[0]) && isClosedFist(hands[1]) && now > gestureCooldown){
+    gestureCooldown = now + 1100;
+    arModeObj = null;
+    scene3dData = { house: null, tasks: [] };
+    spawnArParticles("#ff5a5a", 48);
+  }
+
   const now = Date.now();
 
   if(hands.length >= 2){
@@ -640,7 +662,25 @@ function isClosedFist(lm){
   }
 
   for(const lm of hands){
-    if(isClosedFist(lm) && now > fistCooldown){
+
+    if(isOpenPalm(lm) && now > palmCooldown){
+      palmCooldown = now + 900;
+      spawnArParticles("#3df2d0", 36);
+    }else if(isLGesture(lm) && now > gestureCooldown){
+      gestureCooldown = now + 1000;
+      setArGestureObject("butterfly", "#5aa8ff");
+    }else if(isPointingOnly(lm) && now > gestureCooldown){
+      gestureCooldown = now + 1000;
+      setArGestureObject("flowers", "#ff7eb6");
+    }else if(isClosedFist(lm) && now > gestureCooldown){
+      gestureCooldown = now + 1000;
+      const cycle = [["dragon", "#ff5a5a"], ["tree", "#58d08a"], ["house", "#3df2d0"]];
+      const [kind, col] = cycle[arCycleIdx % cycle.length];
+      arCycleIdx++;
+      setArGestureObject(kind, col);
+    }
+
+    if(false && isClosedFist(lm) && now > fistCooldown){
       fistCooldown = now + 1200;
       stopSpeaking();
     }
@@ -654,6 +694,7 @@ function isClosedFist(lm){
     for(const n of nodes){ if(Math.hypot(n.x - ix, n.y - iy) < 28){ hover = n; break; } }
 
     const pinched = Math.hypot(ix - tx, iy - ty) < 34;
+    updatePinchMove(ix, iy, pinched);
     const dpr = devicePixelRatio || 1;
     hCtx.save();
     hCtx.scale(dpr, dpr);
@@ -664,7 +705,7 @@ function isClosedFist(lm){
     hCtx.beginPath(); hCtx.moveTo(ix, iy); hCtx.lineTo(tx, ty); hCtx.stroke();
     hCtx.restore();
 
-    if(pinched && now > pinchCooldown){
+    if(pinched && !draggingPanel3D && now > pinchCooldown){
       pinchCooldown = now + 900;
       triggerGestureClick(ix, iy);
     }
@@ -743,8 +784,8 @@ function drawBox3D(ctx, pos, size, color, yaw, pitch, scale, cx, cy, alpha = 0.2
   const pitch = 0.32;
   const zoom = typeof scene3dZoom === "number" ? scene3dZoom : 1.0;
   const scale = Math.min(innerWidth, innerHeight) * 0.11 * zoom;
-  const cx = innerWidth * 0.5;
-  const cy = innerHeight * 0.42;
+  const cx = innerWidth * 0.5 + panel3DOffset.x;
+  const cy = innerHeight * 0.42 + panel3DOffset.y;
 
   if(house && Array.isArray(house.parts)){
     for(const part of house.parts){
@@ -755,6 +796,27 @@ function drawBox3D(ctx, pos, size, color, yaw, pitch, scale, cx, cy, alpha = 0.2
     s3Ctx.font = "11px ui-monospace,monospace";
     s3Ctx.fillText(`3D HOUSE // ${String(house.style || "MODERN").toUpperCase()}`, 24, 104);
     s3Ctx.restore();
+  }
+
+
+  if(arModeObj || arParticles.length){
+    drawBox3D(s3Ctx, [0, 0, 0], [2.4, 2.2, 2.2], "#eafffb", yaw, pitch, scale, cx, cy, 0.05);
+    for(let i = arParticles.length - 1; i >= 0; i--){
+      const pt = arParticles[i];
+      pt.x += pt.vx * 0.016;
+      pt.y += pt.vy * 0.016;
+      pt.z += pt.vz * 0.016;
+      pt.life -= 0.022;
+      if(pt.life <= 0){ arParticles.splice(i, 1); continue; }
+      const [px, py] = project3D(pt.x, pt.y, pt.z, yaw, pitch, scale, cx, cy);
+      s3Ctx.save();
+      s3Ctx.globalAlpha = Math.max(0, pt.life);
+      s3Ctx.fillStyle = pt.color;
+      s3Ctx.beginPath();
+      s3Ctx.arc(px, py, 3.2, 0, Math.PI * 2);
+      s3Ctx.fill();
+      s3Ctx.restore();
+    }
   }
 
   tasks.forEach((task, i) => {
@@ -799,6 +861,108 @@ async function enableWebcamFor3D(){
     }
   }
   return ok;
+}
+
+
+let panel3DOffset = { x: 0, y: 0 };
+let draggingPanel3D = false;
+let lastPinchPos = null;
+
+function updatePinchMove(ix, iy, pinched){
+  if(pinched){
+    if(!draggingPanel3D){
+      draggingPanel3D = true;
+      lastPinchPos = { x: ix, y: iy };
+    }else if(lastPinchPos){
+      panel3DOffset.x += ix - lastPinchPos.x;
+      panel3DOffset.y += iy - lastPinchPos.y;
+      lastPinchPos = { x: ix, y: iy };
+    }
+  }else{
+    draggingPanel3D = false;
+    lastPinchPos = null;
+  }
+}
+
+
+let arModeObj = null; // 'flowers' | 'dragon' | 'butterfly' | 'tree' | 'house'
+let arCycleIdx = 0;
+let arParticles = [];
+let gestureCooldown = 0;
+let palmCooldown = 0;
+
+function spawnArParticles(color = "#3df2d0", count = 36){
+  for(let i = 0; i < count; i++){
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 0.6 + Math.random() * 2.4;
+    arParticles.push({
+      x: (Math.random() - 0.5) * 1.4,
+      y: (Math.random() - 0.5) * 1.4,
+      z: (Math.random() - 0.5) * 1.4,
+      vx: Math.cos(ang) * spd,
+      vy: (Math.random() - 0.3) * spd * 1.4,
+      vz: Math.sin(ang) * spd,
+      life: 1.0,
+      color
+    });
+  }
+}
+
+function setArGestureObject(kind, color){
+  arModeObj = kind;
+  spawnArParticles(color, 42);
+  if(kind === "house"){
+    scene3dData.house = {
+      style: "gesture-ar",
+      parts: [
+        { id: "base", label: "Base", pos: [0, -0.65, 0], size: [2.4, 0.2, 1.8], color: "#4a6068" },
+        { id: "walls", label: "Walls", pos: [0, 0.0, 0], size: [2.1, 1.1, 1.5], color: "#c9fbf2" },
+        { id: "roof", label: "Roof", pos: [0, 0.72, 0], size: [2.3, 0.25, 1.7], color: color || "#3df2d0" }
+      ]
+    };
+  }else if(kind){
+    scene3dData.house = {
+      style: kind,
+      parts: [
+        { id: "core_a", label: kind, pos: [0, 0, 0], size: [1.1, 1.1, 1.1], color: color || "#3df2d0" },
+        { id: "wing_l", label: "Wing L", pos: [-0.85, 0.15, 0], size: [0.9, 0.35, 0.6], color: color || "#ff5a5a" },
+        { id: "wing_r", label: "Wing R", pos: [0.85, 0.15, 0], size: [0.9, 0.35, 0.6], color: color || "#ff5a5a" }
+      ]
+    };
+  }
+}
+
+function fingerExtended(lm, tipIdx, pipIdx){
+  const wrist = lm[0];
+  return Math.hypot(lm[tipIdx].x - wrist.x, lm[tipIdx].y - wrist.y) >
+         Math.hypot(lm[pipIdx].x - wrist.x, lm[pipIdx].y - wrist.y) * 1.12;
+}
+
+function isOpenPalm(lm){
+  const idx = fingerExtended(lm, 8, 6);
+  const mid = fingerExtended(lm, 12, 10);
+  const rng = fingerExtended(lm, 16, 14);
+  const pnk = fingerExtended(lm, 20, 18);
+  const thm = Math.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y) >
+              Math.hypot(lm[3].x - lm[17].x, lm[3].y - lm[17].y) * 1.08;
+  return [idx, mid, rng, pnk, thm].filter(Boolean).length >= 4;
+}
+
+function isPointingOnly(lm){
+  return fingerExtended(lm, 8, 6) &&
+         !fingerExtended(lm, 12, 10) &&
+         !fingerExtended(lm, 16, 14) &&
+         !fingerExtended(lm, 20, 18);
+}
+
+function isLGesture(lm){
+  const idxExt = fingerExtended(lm, 8, 6);
+  const thmExt = Math.hypot(lm[4].x - lm[17].x, lm[4].y - lm[17].y) >
+                 Math.hypot(lm[2].x - lm[17].x, lm[2].y - lm[17].y) * 1.12;
+  return idxExt && thmExt &&
+         !fingerExtended(lm, 12, 10) &&
+         !fingerExtended(lm, 16, 14) &&
+         !fingerExtended(lm, 20, 20 * 0 + 18);
 }
 
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);
