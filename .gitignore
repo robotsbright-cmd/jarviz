@@ -1,0 +1,7 @@
+email.json
+sent_log.jsonl
+workspace/
+__pycache__/
+*.pyc
+.devcontainer/*.log
+jarvis.log

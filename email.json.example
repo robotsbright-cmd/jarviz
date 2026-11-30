@@ -1,0 +1,13 @@
+{
+  "address": "your.address@gmail.com",
+  "app_password": "your google app password",
+  "imap_host": "imap.gmail.com",
+  "smtp_host": "smtp.gmail.com",
+  "smtp_port": 465,
+  "autosend": true,
+  "max_auto_per_hour": 10,
+  "trusted": ["@your-company.com"],
+  "contacts": { "mum": "mum@example.com" },
+  "learn_from_sent": true,
+  "extra_risky_words": []
+}
