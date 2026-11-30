@@ -1,68 +1,83 @@
-// Live camera & MediaPipe hand landmark loop for Jarvis
+// Tracks two hands via #cam + MediaPipe and drives live floating window resize
 (function(){
-  const MIN_DIST = 0.04;
-  const MAX_DIST = 0.55;
-  let rafId = null;
+  const MIN_SPAN = 0.03;
+  const MAX_SPAN = 0.65;
   let lastVideoTime = -1;
-  let prevTwoHandSpan = null;
+  let prevSpan = null;
+  let rafStarted = false;
 
-  function getHandSpan(hands){
-    if(!hands || hands.length < 2) return null;
-    // Use wrist (0) or middle MCP (9) across left and right hands
-    const a = hands[0][9] || hands[0][0];
-    const b = hands[1][9] || hands[1][0];
+  function getTwoHandDistance(landmarks){
+    if(!Array.isArray(landmarks) || landmarks.length < 2) return null;
+    // Measure distance between left and right hand index MCP / middle MCP / wrist
+    const a = landmarks[0][9] || landmarks[0][5] || landmarks[0][0];
+    const b = landmarks[1][9] || landmarks[1][5] || landmarks[1][0];
     if(!a || !b) return null;
-    const raw = Math.hypot(a.x - b.x, a.y - b.y);
-    return Math.max(MIN_DIST, Math.min(MAX_DIST, raw));
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    return Math.max(MIN_SPAN, Math.min(MAX_SPAN, dist));
   }
 
-  async function processFrame(){
-    rafId = requestAnimationFrame(processFrame);
-    const camEl = document.getElementById("cam");
-    const eyesOn = typeof state !== "undefined" ? !!state.eyes : document.body.classList.contains("eyes");
-    const handsOn = typeof handEnabled !== "undefined" ? !!handEnabled : (typeof state !== "undefined" ? !!state.hands : false);
+  function isCameraAndHandsActive(cam){
+    if(!cam || cam.readyState < 2) return false;
+    const eyesActive =
+      (typeof state !== "undefined" && !!state.eyes) ||
+      document.body.classList.contains("eyes") ||
+      (cam.srcObject && cam.srcObject.active);
+    const handsActive =
+      (typeof handEnabled !== "undefined" && !!handEnabled) ||
+      (typeof state !== "undefined" && !!state.hands);
+    return Boolean(eyesActive && handsActive);
+  }
 
-    if(!eyesOn || !handsOn || !camEl || camEl.readyState < 2){
-      prevTwoHandSpan = null;
+  async function frameLoop(){
+    requestAnimationFrame(frameLoop);
+    const cam = document.getElementById("cam");
+    if(!isCameraAndHandsActive(cam)){
+      prevSpan = null;
       return;
     }
 
     if(typeof ensureHandLandmarker === "function"){
       try{ await ensureHandLandmarker(); }catch(_){}
     }
-    const lmModel = typeof handLandmarker !== "undefined" ? handLandmarker : null;
-    if(!lmModel || typeof lmModel.detectForVideo !== "function") return;
 
-    if(camEl.currentTime === lastVideoTime) return;
-    lastVideoTime = camEl.currentTime;
+    const detector = typeof handLandmarker !== "undefined" ? handLandmarker : null;
+    if(!detector || typeof detector.detectForVideo !== "function") return;
 
-    let res = null;
+    if(cam.currentTime === lastVideoTime) return;
+    lastVideoTime = cam.currentTime;
+
+    let result = null;
     try{
-      res = lmModel.detectForVideo(camEl, performance.now());
+      result = detector.detectForVideo(cam, performance.now());
     }catch(_){
       return;
     }
 
-    const hands = (res && res.landmarks) || [];
+    const hands = (result && result.landmarks) || [];
     if(hands.length >= 2){
-      const span = getHandSpan(hands);
+      const span = getTwoHandDistance(hands);
       if(span !== null){
-        if(typeof prevTwoHandSpan === "number" && typeof window.onTwoHandResize === "function"){
-          // Positive delta when hands spread apart, negative when brought closer
-          const delta = (span - prevTwoHandSpan) * 3.4;
-          window.onTwoHandResize(delta);
+        if(typeof prevSpan === "number" && typeof window.onJarvisTwoHandDelta === "function"){
+          // Hands moving apart => positive delta (bigger window); hands moving together => negative delta (smaller window)
+          const delta = (span - prevSpan) * 4.0;
+          window.onJarvisTwoHandDelta(delta);
         }
-        prevTwoHandSpan = span;
+        prevSpan = span;
       }
     }else{
-      prevTwoHandSpan = null;
+      prevSpan = null;
     }
   }
 
-  window.startJarvisCameraGestureLoop = function(){
-    if(rafId !== null) return;
-    rafId = requestAnimationFrame(processFrame);
-  };
+  function init(){
+    if(rafStarted) return;
+    rafStarted = true;
+    requestAnimationFrame(frameLoop);
+  }
 
-  window.startJarvisCameraGestureLoop();
+  if(document.readyState === "loading"){
+    document.addEventListener("DOMContentLoaded", init, { once: true });
+  }else{
+    init();
+  }
 })();

@@ -1050,6 +1050,44 @@ if(typeof window.__jarvisDocHookInstalled === "undefined"){
   }
 }
 
+
+if(!window.__liveDocWindowHook){
+  window.__liveDocWindowHook = true;
+  const __origSay = typeof say === "function" ? say : null;
+  if(__origSay){
+    say = function(text, cls){
+      const el = __origSay(text, cls);
+      if(typeof text === "string" && typeof window.openJarvisDocWindow === "function"){
+        if(text.startsWith("I wrote an email to ")){
+          window.openJarvisDocWindow("EMAIL DRAFT", text);
+        }else if(/^(Created|Wrote|Saved) file /i.test(text)){
+          window.openJarvisDocWindow("CREATED FILE", text);
+        }
+      }
+      return el;
+    };
+  }
+}
+
+
+if(!window.__docWindowEventHook){
+  window.__docWindowEventHook = true;
+  const __sayFn = typeof say === "function" ? say : null;
+  if(__sayFn){
+    say = function(text, cls){
+      const out = __sayFn(text, cls);
+      if(typeof text === "string" && typeof window.openDocWindow === "function"){
+        if(/^I wrote an email to /i.test(text) || /^Draft /i.test(text)){
+          window.openDocWindow("EMAIL DRAFT", text);
+        }else if(/^(Created|Wrote|Saved|Updated) (a )?(file|note) /i.test(text)){
+          window.openDocWindow("CREATED FILE", text);
+        }
+      }
+      return out;
+    };
+  }
+}
+
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);
 say("Systems online. Ask me anything, or say “remember …” to teach me something.");
 })();
