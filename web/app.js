@@ -17,6 +17,16 @@ async function loadStatus(){
 }
 
 /* ---------------------------------------------------------- chat log */
+
+const origSay = say;
+say = function(text, cls){
+  const el = origSay(text, cls);
+  if(typeof text === "string" && text.startsWith("I wrote an email to ")){
+    openFloatingWindow("EMAIL DRAFT", text);
+  }
+  return el;
+};
+
 function say(text, cls){
   const p = document.createElement("p");
   p.className = cls || "a";
@@ -39,14 +49,34 @@ if(synth){ pickVoice(); synth.onvoiceschanged = pickVoice; }
 
 let speakQ = 0, speakGen = 0, micHoldUntil = 0;
 const spokenLog = [];
+let micLocked = false;
+
+function forceStopMic(){
+  micLocked = true;
+  listening = false;
+  if(rec){ try{ rec.abort(); }catch(e){} }
+  if(state.st === "listening") setState("idle");
+}
+
+function unlockMicAfterDelay(ms = 2500){
+  micHoldUntil = Math.max(micHoldUntil, Date.now() + ms);
+  setTimeout(() => {
+    if(!state.speaking && Date.now() >= micHoldUntil){
+      micLocked = false;
+      if(state.hands) resumeMic();
+    }
+  }, ms + 60);
+}
+
 function speak(text){
   if(!state.voice || !synth || !text.trim()) return;
+  forceStopMic();
+  micHoldUntil = Date.now() + 2500;
   const u = new SpeechSynthesisUtterance(text), gen = speakGen;
   if(voiceObj) u.voice = voiceObj;
   u.rate = 1.03; u.pitch = 0.92;
   speakQ++; state.speaking = true;
   spokenLog.push({t:Date.now(), text});
-  if(listening){ try{ rec.abort(); }catch(e){} }
   u.onstart = () => { if(gen === speakGen) setState("speaking"); };
   let ended = false;
   const fin = () => {
@@ -55,9 +85,8 @@ function speak(text){
     speakQ = Math.max(0, speakQ - 1);
     if(speakQ === 0){
       state.speaking = false;
-      micHoldUntil = Date.now() + 900;
+      unlockMicAfterDelay(2500);
       if(state.st === "speaking") setState("idle");
-      resumeMic();
     }
   };
   const guard = setTimeout(fin, 5000 + text.length * 120);
@@ -127,7 +156,7 @@ async function ask(text){
         }
         if(d.scene3d){ scene3dData = d.scene3d; }
         if(d.task3d && d.scene3d){ scene3dData = d.scene3d; }
-        if(d.open){
+        if(d.open){ fetch(d.open).then(r => r.text()).then(txt => openFloatingWindow(d.label || "FILE", txt.slice(0, 3000))).catch(() => openFloatingWindow(d.label || "FILE", "Opened file: " + d.label));
           const p = say("", "a"), a = document.createElement("a");
           a.href = d.open; a.target = "_blank"; a.rel = "noopener";
           a.textContent = "↗ open " + d.label; a.style.color = "var(--cyan)";
@@ -171,7 +200,7 @@ const FATAL = ["not-allowed","service-not-allowed","audio-capture","network"];
 const micBtn = $("#mic");
 function micUI(){ micBtn.classList.toggle("on", state.hands); micBtn.textContent = state.hands ? "LIVE" : "MIC"; }
 function startListening(){
-  if(!rec || !state.hands || listening || busy) return;
+  if(!rec || !state.hands || micLocked || listening || busy) return;
   if(state.speaking){ setTimeout(startListening, 250); return; }
   const wait = micHoldUntil - Date.now();
   if(wait > 0){ setTimeout(startListening, wait + 80); return; }
@@ -189,12 +218,19 @@ if(SR){
   rec = new SR();
   rec.lang = "en-US"; rec.interimResults = true; rec.continuous = false;
   rec.onresult = (e) => {
+    if(state.speaking || micLocked || busy || Date.now() < micHoldUntil){
+      $("#in").value = "";
+      return;
+    }
     let t = "";
     for(const r of e.results) t += r[0].transcript;
-    if(state.speaking) return;
+    t = t.trim();
+    if(!t) return;
     $("#in").value = t;
     if(e.results[e.results.length-1].isFinal){
       $("#in").value = "";
+      const lastH = state.history.filter(m => m.role === "user").slice(-1)[0];
+      if(lastH && lastH.content.trim().toLowerCase() === t.toLowerCase()) return;
       if(isEcho(t)) return;
       ask(t);
     }
@@ -649,11 +685,10 @@ function isClosedFist(lm){
     const p1 = hands[0][9], p2 = hands[1][9];
     const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
     if(typeof window.__prevTwoHandDist === "number"){
-      const delta = (dist - window.__prevTwoHandDist) * 3.2;
-      clampScene3dZoom(scene3dZoom + delta);
-      const handsEl = $("#t-hands");
-      if(handsEl && handsEl.lastElementChild){
-        handsEl.lastElementChild.textContent = `on (${Math.round(scene3dZoom * 100)}%)`;
+      const delta = (dist - window.__prevTwoHandDist) * 2.6;
+      const card = $("#doc-card");
+      if(card && card.classList.contains("open")){
+        setDocWindowScale(docWindowScale + delta);
       }
     }
     window.__prevTwoHandDist = dist;
@@ -963,6 +998,37 @@ function isLGesture(lm){
          !fingerExtended(lm, 12, 10) &&
          !fingerExtended(lm, 16, 14) &&
          !fingerExtended(lm, 20, 20 * 0 + 18);
+}
+
+
+let docWindowScale = 1.0;
+
+function setDocWindowScale(s){
+  docWindowScale = Math.max(0.6, Math.min(1.85, s));
+  const card = $("#doc-card");
+  if(card) card.style.setProperty("--doc-scale", String(docWindowScale));
+  const handsEl = $("#t-hands");
+  if(handsEl && handsEl.lastElementChild && card && card.classList.contains("open")){
+    handsEl.lastElementChild.textContent = `on (${Math.round(docWindowScale * 100)}%)`;
+  }
+}
+
+function openFloatingWindow(title, bodyText){
+  const card = $("#doc-card");
+  const tEl = $("#doc-title");
+  const bEl = $("#doc-body");
+  if(!card || !tEl || !bEl) return;
+  tEl.textContent = title || "JARVIS WINDOW";
+  bEl.textContent = bodyText || "";
+  setDocWindowScale(1.0);
+  card.classList.add("open");
+}
+
+if($("#doc-close")){
+  $("#doc-close").onclick = () => {
+    const card = $("#doc-card");
+    if(card) card.classList.remove("open");
+  };
 }
 
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);

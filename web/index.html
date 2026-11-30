@@ -94,6 +94,18 @@
     #pills{top:240px;left:50%;transform:translateX(-50%);width:calc(100% - 20px)}
     #toggles,#counts,#cloud{display:none}
   }
+
+  #doc-card{position:fixed;left:50%;top:42%;transform:translate(-50%,-50%) scale(var(--doc-scale,1));
+    transform-origin:center center;width:min(460px,84vw);max-height:56vh;overflow:auto;
+    z-index:6;display:none;padding:14px 16px;border:1px solid var(--cyan);border-radius:10px;
+    background:rgba(6,19,22,.92);box-shadow:0 0 28px rgba(61,242,208,.2);backdrop-filter:blur(10px)}
+  #doc-card.open{display:block}
+  #doc-card .doc-head{display:flex;justify-content:space-between;align-items:center;gap:10px;
+    border-bottom:1px solid rgba(61,242,208,.25);padding-bottom:8px;margin-bottom:10px;
+    font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--cyan)}
+  #doc-card .doc-close{padding:2px 8px;border-radius:6px;font-size:11px}
+  #doc-card .doc-body{font-size:12px;line-height:1.55;white-space:pre-wrap;color:var(--text)}
+
 </style>
 </head>
 <body data-state="idle" class="holo">
@@ -102,6 +114,11 @@
 <div id="scan"></div>
 <canvas id="scene3d" style="position:fixed;inset:0;z-index:1;pointer-events:none"></canvas>
 <canvas id="handhud" style="position:fixed;inset:0;z-index:4;pointer-events:none"></canvas>
+
+<div id="doc-card" role="dialog" aria-label="Jarvis Document or Draft">
+  <div class="doc-head"><span id="doc-title">JARVIS WINDOW</span><button type="button" class="doc-close" id="doc-close">CLOSE</button></div>
+  <div class="doc-body" id="doc-body"></div>
+</div>
 
 <div id="hud">
   <video id="cam" autoplay muted playsinline style="display:none"></video>
