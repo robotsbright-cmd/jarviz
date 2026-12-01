@@ -11,6 +11,8 @@ import re
 import sys
 import time
 import datetime
+import subprocess
+import html
 import urllib.request
 import urllib.error
 import webbrowser
@@ -19,7 +21,7 @@ import zipfile
 import email_tools
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs, quote
+from urllib.parse import urlparse, parse_qs, quote, urlencode
 
 ROOT = Path(__file__).resolve().parent
 WEB = ROOT / "web"
@@ -275,7 +277,7 @@ def build_3d_task_spec(title, index):
         "id": f"task3d-{index+1}-{slug(clean_title)[:20]}",
         "title": clean_title,
         "status": "active",
-        "pos": [round(radius * 0.85, 2) if False else round(radius * __import__("math").cos(ang), 2),
+        "pos": [round(radius * __import__("math").cos(ang), 2),
                 round(y, 2),
                 round(radius * __import__("math").sin(ang), 2)],
         "size": [0.55, 0.55, 0.55],
@@ -331,10 +333,9 @@ def reflex(text):
     return None
 
 
-# ----------------------------------------------------------------- files (read-only, workspace/ only)
+# ----------------------------------------------------------------- files (workspace/ only)
 TEXT_EXT = {".txt", ".md", ".csv", ".tsv", ".json", ".py", ".js", ".ts", ".html", ".css", ".log", ".yaml", ".yml",
             ".xml", ".ini", ".cfg", ".toml", ".sql", ".sh", ".bat", ".c", ".cpp", ".java"}
-LEAD = r"^\s*(?:please\s+|can you\s+|could you\s+|jarvis[, ]+)*"
 OPEN_RE = re.compile(LEAD + r"(?:open|show|display)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:file\s+)?(.+?)\s*[.?!]*$", re.I)
 ASK_RE = re.compile(LEAD + r"(?:read|summari[sz]e|what(?:'s| is) in)\s+(?:me\s+)?(?:the\s+|my\s+)?(?:file\s+)?(.+?)\s*[.?!]*$", re.I)
 LIST_RE = re.compile(LEAD + r"(?:list|show)\s+(?:me\s+)?(?:all\s+)?(?:the\s+|my\s+)?files\s*[.?!]*$|what files do (?:i|you) have", re.I)
@@ -383,19 +384,55 @@ CREATE_RE = re.compile(LEAD + r"(?:create|make|write|save|add)\s+(?:me\s+)?(?:a\
 def safe_filename(name):
     name = re.sub(r"[^\w.\- ]", "", name).strip().strip(".")
     name = re.sub(r"\s+", "-", name)[:60] or "note"
-    if Path(name).suffix.lower() not in TEXT_EXT:
+    if Path(name).suffix.lower() not in TEXT_EXT and not name.lower().endswith(".docx"):
         name += ".txt"
     return name
 
 
-def create_file(name, content):
-    """Create a NEW text file inside workspace/. Never overwrites an existing file."""
+def write_pure_docx(path, title, content):
+    """Creates a real .docx Word file using pure Python stdlib zipfile (no python-docx needed)."""
+    esc = html.escape
+    paras = [f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:rPr><w:b/><w:sz w:val="32"/></w:rPr><w:t>{esc(title)}</w:t></w:r></w:p>']
+    for block in content.split("\n\n"):
+        clean = block.strip()
+        if clean:
+            paras.append(f"<w:p><w:r><w:t xml:space=\"preserve\">{esc(clean)}</w:t></w:r></w:p>")
+    doc_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        f"<w:body>{''.join(paras)}</w:body></w:document>"
+    )
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        '</Types>'
+    )
+    rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>'
+        '</Relationships>'
+    )
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("[Content_Types].xml", content_types)
+        z.writestr("_rels/.rels", rels)
+        z.writestr("word/document.xml", doc_xml)
+
+
+def create_file(name, content, title=None):
+    """Create a NEW file inside workspace/. Never overwrites an existing file."""
     base = safe_filename(name)
     path, n = WORK / base, 2
     while path.exists():
         path = WORK / f"{Path(base).stem}-{n}{Path(base).suffix}"
         n += 1
-    path.write_text(content[:20000], encoding="utf-8")
+    if path.suffix.lower() == ".docx":
+        write_pure_docx(path, title or Path(base).stem.replace("-", " ").title(), content[:20000])
+    else:
+        path.write_text(content[:20000], encoding="utf-8")
     return path
 
 
@@ -430,6 +467,182 @@ def file_intent(text):
         if "file" in text.lower() or re.search(r"\.\w{2,4}$", m.group(1)):
             return ("msg", f"I couldn't find a file called {m.group(1)} in the workspace folder.")
     return None
+
+
+# ----------------------------------------------------------------- autonomous tools (no API keys, pure stdlib)
+def tool_web_surf(query: str, max_results: int = 3) -> str:
+    """Searches DuckDuckGo HTML and extracts readable snippets without external APIs."""
+    try:
+        q = urlencode({"q": query})
+        req = urllib.request.Request(
+            f"https://html.duckduckgo.com/html/?{q}",
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"},
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw_html = resp.read().decode("utf-8", errors="replace")
+        titles = re.findall(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', raw_html, re.S)
+        snippets = re.findall(r'<a[^>]*class="result__snippet"[^>]*>(.*?)</a>', raw_html, re.S)
+        out = []
+        for i, (href, t_html) in enumerate(titles[:max_results]):
+            title = html.unescape(re.sub(r"<[^>]+>", "", t_html)).strip()
+            snip = html.unescape(re.sub(r"<[^>]+>", "", snippets[i])).strip() if i < len(snippets) else ""
+            out.append(f"[{i+1}] {title}\nURL: {href}\nSummary: {snip}")
+        return "\n\n".join(out) if out else f"No web results found for '{query}'."
+    except Exception as e:
+        return f"Web search error: {e}"
+
+
+def tool_create_document(filename: str, title: str, content: str, format_type: str = "docx") -> tuple[str, Path]:
+    """Creates a formatted .docx assignment or .md/.txt content draft in workspace/."""
+    ext = ".docx" if format_type.lower() == "docx" else ".md"
+    if not filename.lower().endswith((".docx", ".md", ".txt")):
+        filename += ext
+    path = create_file(filename, content, title=title)
+    return f"Saved '{path.name}' in workspace.", path
+
+
+def tool_run_system_command(command: str) -> str:
+    """Executes safe Windows/Linux shell commands for PC control and remote work."""
+    blocked = ["rm -rf", "format ", "del /s", "shutdown", "reboot", "mkfs", ":(){"]
+    if any(b in command.lower() for b in blocked):
+        return "Blocked: Unsafe command."
+    try:
+        res = subprocess.run(command, shell=True, capture_output=True, text=True, timeout=15)
+        out = res.stdout.strip() or res.stderr.strip()
+        return out[:1500] if out else "Command executed successfully (no output)."
+    except Exception as e:
+        return f"Command error: {e}"
+
+
+AGENT_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "web_surf",
+            "description": "Search the internet for live facts, school/university assignment research, or remote job info.",
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "Search query"}},
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_document",
+            "description": "Write and save a Word (.docx) school/university assignment or Markdown (.md) social media post or remote work deliverable.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "filename": {"type": "string", "description": "File name like essay.docx or post.md"},
+                    "title": {"type": "string", "description": "Document title"},
+                    "content": {"type": "string", "description": "Full written content"},
+                    "format_type": {"type": "string", "enum": ["docx", "md"]},
+                },
+                "required": ["filename", "title", "content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_system_command",
+            "description": "Run a local Windows or Linux terminal command to open apps, inspect files, or automate remote tasks.",
+            "parameters": {
+                "type": "object",
+                "properties": {"command": {"type": "string", "description": "Shell command to execute"}},
+                "required": ["command"],
+            },
+        },
+    },
+]
+
+
+def needs_agent_tools(text: str) -> bool:
+    """Triggers the autonomous tool loop when the user asks for web research, assignments, social posts, or PC commands."""
+    t = text.lower()
+    triggers = (
+        "search", "surf", "look up", "find online", "internet", "google", "latest", "news",
+        "assignment", "essay", "homework", "university", "research", "paper", "report",
+        "social media", "tweet", "post", "linkedin", "instagram", "caption", "blog", "content",
+        "command", "terminal", "execute", "run ", "open app", "launch", "remote job", "pc", "windows"
+    )
+    return any(k in t for k in triggers)
+
+
+def run_agent_loop(send, model, sys_msg, history):
+    """Autonomous multi-step tool loop (surf -> write -> execute -> speak) without external APIs."""
+    convo = [{"role": "system", "content": sys_msg}] + history[-12:]
+    opened_files = []
+
+    for _step in range(4):
+        payload = {
+            "model": model,
+            "stream": False,
+            "think": False,
+            "messages": convo,
+            "tools": AGENT_TOOLS,
+            "options": {"temperature": CFG["temperature"]},
+        }
+        try:
+            resp = ollama("/api/chat", payload, timeout=180)
+        except urllib.error.HTTPError as e:
+            if e.code == 400:
+                if "think" in payload:
+                    payload.pop("think")
+                try:
+                    resp = ollama("/api/chat", payload, timeout=180)
+                except urllib.error.HTTPError:
+                    # Fallback if tiny model does not support tools schema
+                    return False
+            else:
+                raise
+
+        with resp:
+            data = json.load(resp)
+        msg = data.get("message", {})
+        tool_calls = msg.get("tool_calls") or []
+
+        if not tool_calls:
+            final_text = re.sub(r"(?s)<think>.*?(</think>|$)", "", msg.get("content", "")).strip()
+            for p in opened_files:
+                rel = p.relative_to(WORK).as_posix()
+                send({"open": "/api/file?name=" + quote(rel), "label": p.name, "noauto": True})
+            if final_text:
+                send({"t": final_text})
+            send({"done": True})
+            return True
+
+        convo.append(msg)
+        for tc in tool_calls:
+            fn = tc.get("function", {})
+            name = fn.get("name", "")
+            args = fn.get("arguments") or {}
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except Exception:
+                    args = {}
+
+            if name == "web_surf":
+                result = tool_web_surf(str(args.get("query", "")))
+            elif name == "create_document":
+                result, path = tool_create_document(
+                    str(args.get("filename", "output.docx")),
+                    str(args.get("title", "Document")),
+                    str(args.get("content", "")),
+                    str(args.get("format_type", "docx")),
+                )
+                opened_files.append(path)
+            elif name == "run_system_command":
+                result = tool_run_system_command(str(args.get("command", "")))
+            else:
+                result = f"Unknown tool: {name}"
+
+            convo.append({"role": "tool", "content": str(result)})
+
+    return False
 
 
 # ----------------------------------------------------------------- email: write, send, or hold
@@ -531,11 +744,13 @@ def email_decision(send, verdict):
 def system_prompt(user_text, mail=None, doc=None):
     notes = relevant_notes(user_text, int(CFG["max_context_notes"]))
     base = (
-        f"You are {CFG['assistant_name']}, a calm, witty, highly capable personal AI assistant running "
+        f"You are {CFG['assistant_name']}, an autonomous, calm, witty personal AI assistant running "
         f"100% locally on {CFG['user_name']}'s computer. Address the user as '{CFG['user_name']}' occasionally, "
-        "not every sentence. You are being spoken aloud: answer in short, natural sentences, no markdown, "
+        "not every sentence. You have autonomous tools: web_surf (live internet search), create_document "
+        "(save .docx school/university assignments or .md social media/work drafts), and run_system_command "
+        "(execute PC/terminal commands). Use tools proactively when asked to research, create assignments/content, "
+        "or control the computer. You are being spoken aloud: answer in short, natural sentences, no markdown, "
         "no bullet lists, no emojis, unless the user asks for code or a list. Be direct. "
-        "If you do not know something, say so. "
         f"Current time: {datetime.datetime.now().strftime('%A %d %B %Y, %H:%M')}."
     )
     if doc:
@@ -627,11 +842,21 @@ def stream_chat(handler, messages, use_reflex=True):
         return
     send({"model": model})
 
+    sys_msg = system_prompt(last_user, mail, doc)
+
+    # Autonomous multi-step brain (web_surf, create_document, run_system_command)
+    if not gen and not doc and not mail and needs_agent_tools(last_user):
+        try:
+            if run_agent_loop(send, model, sys_msg, messages):
+                return
+        except Exception:
+            pass  # Fall back cleanly to standard streaming chat
+
     payload = {
         "model": model,
         "stream": True,
         "think": False,
-        "messages": [{"role": "system", "content": system_prompt(last_user, mail, doc)}] + messages[-20:],
+        "messages": [{"role": "system", "content": sys_msg}] + messages[-20:],
         "options": {"temperature": CFG["temperature"]},
     }
     acc = []
