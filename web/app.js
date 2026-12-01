@@ -1,8 +1,9 @@
+
 (() => {
 "use strict";
 const $ = (s) => document.querySelector(s);
 const COLORS = { skills:"#c06ad8", tools:"#4aa3ff", worlds:"#f0983c", notes:"#58d08a", files:"#8a97a0" };
-const state = { mode:"cube", st:"idle", level:0, voice:true, reflex:true, hands:false, history:[], speaking:false, name:"Jarvis" };
+const state = { mode:"classic", st:"idle", level:0, voice:true, reflex:true, hands:false, history:[], speaking:false, name:"Jarvis" };
 
 /* ---------------------------------------------------------- status */
 function setState(s){ state.st = s; document.body.dataset.state = s; $("#statetxt").textContent = s.toUpperCase(); }
@@ -156,7 +157,8 @@ async function ask(text){
         }
         if(d.scene3d){ scene3dData = d.scene3d; }
         if(d.task3d && d.scene3d){ scene3dData = d.scene3d; }
-        if(d.open){ fetch(d.open).then(r => r.text()).then(txt => openFloatingWindow(d.label || "FILE", txt.slice(0, 3000))).catch(() => openFloatingWindow(d.label || "FILE", "Opened file: " + d.label));
+        if(d.open){
+          fetch(d.open).then(r => r.text()).then(txt => openFloatingWindow(d.label || "FILE", txt.slice(0, 3000))).catch(() => openFloatingWindow(d.label || "FILE", "Opened file: " + d.label));
           const p = say("", "a"), a = document.createElement("a");
           a.href = d.open; a.target = "_blank"; a.rel = "noopener";
           a.textContent = "↗ open " + d.label; a.style.color = "var(--cyan)";
@@ -285,7 +287,9 @@ toggle("#t-reflex", on => state.reflex = on);
 document.querySelectorAll(".pill.mode").forEach(p => p.onclick = () => setMode(p.dataset.mode));
 
 /* ---------------------------------------------------------- 3D core & orb */
-const orb = $("#orb"), oc = orb.getContext("2d");
+const orb = $("#orb");
+if(!orb) throw new Error("JARVIS core canvas #orb was not found.");
+const oc = orb.getContext("2d");
 function fit(c){ const r = c.getBoundingClientRect(), d = devicePixelRatio || 1; c.width = Math.max(1, r.width*d); c.height = Math.max(1, r.height*d); return d; }
 let od = fit(orb);
 addEventListener("resize", () => od = fit(orb));
@@ -295,103 +299,219 @@ const V = [[-1,-1,-1],[1,-1,-1],[1,1,-1],[-1,1,-1],[-1,-1,1],[1,-1,1],[1,1,1],[-
 const E = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
 const F = [[0,1,2,3],[4,5,6,7],[0,1,5,4],[2,3,7,6],[1,2,6,5],[0,3,7,4]];
 
-function drawCube(c, w, h, col, t){
-  c.translate(w/2, h/2);
-  const base = Math.min(w, h) * (0.17 + state.level * 0.035);
-  const a = t * 0.00075 * (state.st === "thinking" ? 2.6 : 1);
-  const b = a * 0.72;
-  const gRot = t * 0.00025;
+const TAU = Math.PI * 2;
+const globeDots = Array.from({length:170}, (_,i) => {
+  const y = 1 - 2*(i+0.5)/170, r = Math.sqrt(1-y*y), a = i*2.399963;
+  return [Math.cos(a)*r, y, Math.sin(a)*r];
+});
+function projectCore(x,y,z,yaw,pitch,scale,cx,cy){
+  const x1=x*Math.cos(yaw)-z*Math.sin(yaw), z1=x*Math.sin(yaw)+z*Math.cos(yaw);
+  const y1=y*Math.cos(pitch)-z1*Math.sin(pitch), z2=y*Math.sin(pitch)+z1*Math.cos(pitch);
+  const p=4.8/Math.max(1.3,4.8+z2);
+  return [cx+x1*scale*p,cy-y1*scale*p,z2,p];
+}
+function glowDot(c,x,y,r,color,alpha=1){
+  c.save(); c.globalAlpha=alpha; c.fillStyle=color; c.shadowColor=color; c.shadowBlur=r*3;
+  c.beginPath(); c.arc(x,y,r,0,TAU); c.fill(); c.restore();
+}
 
-  // Outer holographic gimbal rings for a 3D workshop feel
+function drawCube(c, w, h, col, t){
+  // 3D VIRUS CORE: spherical membrane, depth-sorted mesh, radial protein spikes.
+  c.translate(w/2, h/2);
+  const base = Math.min(w, h) * (0.235 + state.level * 0.025);
+  const speed = state.st === "thinking" ? 1.9 : state.st === "speaking" ? 1.25 : 1;
+  const yaw = t * 0.00048 * speed;
+  const pitch = 0.42 + Math.sin(t * 0.00031) * 0.13;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  const project = (x, y, z) => {
+    const rx = x * cy - z * sy;
+    const rz = x * sy + z * cy;
+    const ry = y * cp - rz * sp;
+    const rz2 = y * sp + rz * cp;
+    const perspective = 3.8 / (3.8 + rz2 * 0.9);
+    return { x:rx * base * perspective, y:ry * base * perspective, z:rz2, scale:perspective };
+  };
+
   c.save();
-  c.strokeStyle = col;
-  c.globalAlpha = 0.25;
-  c.lineWidth = 1.4 * od;
-  c.beginPath(); c.arc(0, 0, base * 1.65, 0, Math.PI * 2); c.stroke();
-  c.rotate(gRot);
-  c.setLineDash([base * 0.28, base * 0.14]);
-  c.beginPath(); c.arc(0, 0, base * 1.38, 0, Math.PI * 2); c.stroke();
+  const halo = c.createRadialGradient(-base*.28, -base*.34, base*.08, 0, 0, base*2.05);
+  halo.addColorStop(0, col + "55");
+  halo.addColorStop(.52, col + "19");
+  halo.addColorStop(1, col + "00");
+  c.fillStyle = halo;
+  c.globalAlpha = .9;
+  c.beginPath(); c.arc(0, 0, base*2.05, 0, Math.PI*2); c.fill();
+  c.globalAlpha = .22;
+  c.fillStyle = "#000000";
+  c.beginPath(); c.ellipse(base*.12, base*1.22, base*.9, base*.22, 0, 0, Math.PI*2); c.fill();
   c.restore();
 
-  const P = V.map(([x,y,z]) => {
-    const X1 = x*Math.cos(a) - z*Math.sin(a);
-    const Z1 = x*Math.sin(a) + z*Math.cos(a);
-    const Y2 = y*Math.cos(b) - Z1*Math.sin(b);
-    const Z2 = y*Math.sin(b) + Z1*Math.cos(b);
-    const persp = 3.4 / (3.4 + Z2);
-    return [X1 * base * persp, Y2 * base * persp, Z2];
-  });
+  const sphere = c.createRadialGradient(-base*.42, -base*.48, base*.04, base*.08, base*.12, base*1.18);
+  sphere.addColorStop(0, "#f0fffd");
+  sphere.addColorStop(.12, col + "ee");
+  sphere.addColorStop(.48, col + "88");
+  sphere.addColorStop(.82, "#062b35");
+  sphere.addColorStop(1, "#02090f");
+  c.save();
+  c.fillStyle = sphere;
+  c.globalAlpha = .78;
+  c.beginPath(); c.arc(0, 0, base, 0, Math.PI*2); c.fill();
+  c.strokeStyle = col; c.globalAlpha = .9; c.lineWidth = 1.5*od; c.stroke();
+  c.restore();
 
-  // Back-to-front shaded faces
-  const orderedFaces = F.map(idx => {
-    const avgZ = idx.reduce((acc, i) => acc + P[i][2], 0) / idx.length;
-    return { idx, avgZ };
-  }).sort((u, v) => v.avgZ - u.avgZ);
-
-  for(const face of orderedFaces){
-    const depthShade = Math.max(0.05, Math.min(0.24, 0.14 - face.avgZ * 0.07));
-    c.fillStyle = col;
-    c.globalAlpha = depthShade;
+  for(let lat=-2; lat<=2; lat++){
+    const phi = lat * Math.PI / 6;
     c.beginPath();
-    face.idx.forEach((k, i) => {
-      if(i === 0) c.moveTo(P[k][0], P[k][1]);
-      else c.lineTo(P[k][0], P[k][1]);
-    });
-    c.closePath();
-    c.fill();
+    for(let j=0; j<=64; j++){
+      const theta = j/64 * Math.PI*2;
+      const p = project(Math.cos(phi)*Math.cos(theta), Math.sin(phi), Math.cos(phi)*Math.sin(theta));
+      if(j===0) c.moveTo(p.x,p.y); else c.lineTo(p.x,p.y);
+    }
+    c.strokeStyle = col; c.globalAlpha = .22 + (2-Math.abs(lat))*.10;
+    c.lineWidth = (lat===0 ? 1.5 : .8)*od; c.stroke();
+  }
+  for(let k=0; k<12; k++){
+    const theta = k*Math.PI/12 + yaw*.18;
+    c.beginPath();
+    for(let j=0; j<=48; j++){
+      const phi = -Math.PI/2 + j/48*Math.PI;
+      const p = project(Math.cos(phi)*Math.cos(theta), Math.sin(phi), Math.cos(phi)*Math.sin(theta));
+      if(j===0) c.moveTo(p.x,p.y); else c.lineTo(p.x,p.y);
+    }
+    c.strokeStyle = col; c.globalAlpha = .28; c.lineWidth = .8*od; c.stroke();
   }
 
-  // Inner core cube + outer wireframe cube
-  for(const [scale, alpha, lw] of [[0.52, 0.55, 1.3], [1.0, 0.95, 2.2]]){
-    c.globalAlpha = alpha;
-    c.strokeStyle = col;
-    c.lineWidth = lw * od;
-    c.beginPath();
-    E.forEach(([i,j]) => {
-      c.moveTo(P[i][0]*scale, P[i][1]*scale);
-      c.lineTo(P[j][0]*scale, P[j][1]*scale);
-    });
+  const spikes = [];
+  for(let i=0; i<22; i++){
+    const y = 1 - 2*(i+.5)/22;
+    const radius = Math.sqrt(Math.max(0, 1-y*y));
+    const theta = i * 2.399963229728653 + yaw*.22;
+    const dir = [Math.cos(theta)*radius, y, Math.sin(theta)*radius];
+    const p = project(dir[0],dir[1],dir[2]);
+    const tip = project(dir[0]*1.27,dir[1]*1.27,dir[2]*1.27);
+    spikes.push({p,tip,depth:(p.z+tip.z)/2});
+  }
+  spikes.sort((a,b)=>b.depth-a.depth);
+  for(const s of spikes){
+    c.beginPath(); c.moveTo(s.p.x,s.p.y); c.lineTo(s.tip.x,s.tip.y);
+    c.strokeStyle = col; c.globalAlpha = .45 + (1-s.depth)*.12;
+    c.lineWidth = 2.1*od*s.tip.scale; c.stroke();
+    c.beginPath(); c.arc(s.tip.x,s.tip.y,Math.max(1.8,3.1*s.tip.scale)*od,0,Math.PI*2);
+    c.fillStyle = "#eafffb"; c.globalAlpha = .95; c.fill();
+    c.beginPath(); c.arc(s.p.x,s.p.y,Math.max(1.2,2*s.p.scale)*od,0,Math.PI*2);
+    c.fillStyle = col; c.globalAlpha = .9; c.fill();
+  }
+
+  c.save(); c.rotate(-yaw*.8);
+  c.strokeStyle = "#eafffb"; c.globalAlpha = .7; c.lineWidth = 1.1*od;
+  c.beginPath(); c.ellipse(-base*.08, -base*.04, base*.42, base*.22, -.55, .15, Math.PI*1.75); c.stroke();
+  const core = c.createRadialGradient(-base*.12,-base*.16,1,0,0,base*.42);
+  core.addColorStop(0,"#ffffff"); core.addColorStop(.24,col+"ee"); core.addColorStop(1,col+"00");
+  c.fillStyle=core; c.globalAlpha=.92; c.beginPath(); c.arc(0,0,base*.42,0,Math.PI*2); c.fill();
+  c.restore();
+
+  for(let i=0;i<3;i++){
+    c.save(); c.rotate(yaw*(i%2 ? -.32 : .24) + i*1.05);
+    c.strokeStyle=col; c.globalAlpha=.28-i*.055; c.lineWidth=1*od;
+    c.setLineDash([base*.13,base*.09]);
+    c.beginPath(); c.ellipse(0,0,base*(1.42+i*.13),base*(.42+i*.07),i*.18,0,Math.PI*2); c.stroke();
+    c.restore();
+  }
+  c.setLineDash([]); c.globalAlpha=1;
+}
+
+function drawDigitalWorld(c,w,h,col,t){
+  const cx=w/2,cy=h/2, R=Math.min(w,h)*0.285, yaw=t*0.00022, pitch=-0.22;
+  c.save(); c.translate(cx,cy);
+  const halo=c.createRadialGradient(0,0,R*.15,0,0,R*1.65);
+  halo.addColorStop(0,col+"30"); halo.addColorStop(1,col+"00");
+  c.fillStyle=halo; c.fillRect(-w/2,-h/2,w,h);
+  c.strokeStyle=col; c.lineWidth=1.2*od; c.globalAlpha=.28;
+  c.beginPath(); c.ellipse(0,0,R*1.48,R*.48,-.2,0,TAU); c.stroke();
+  c.save(); c.rotate(-.55+t*.00016); c.beginPath(); c.ellipse(0,0,R*1.62,R*.56,.25,0,TAU); c.stroke(); c.restore();
+  c.restore();
+
+  for(let lat=-75;lat<=75;lat+=15){
+    c.beginPath(); let started=false;
+    for(let lon=0;lon<=360;lon+=5){
+      const a=lon*Math.PI/180, b=lat*Math.PI/180;
+      const p=projectCore(Math.cos(b)*Math.cos(a),Math.sin(b),Math.cos(b)*Math.sin(a),yaw,pitch,R,cx,cy);
+      if(!started){c.moveTo(p[0],p[1]);started=true;}else c.lineTo(p[0],p[1]);
+    }
+    c.strokeStyle=col;c.lineWidth=.85*od;c.globalAlpha=.13;
     c.stroke();
   }
-
-  // Glowing 3D vertices
-  P.forEach(([px, py, pz]) => {
-    const r = Math.max(2.2, (4.2 - pz * 1.1)) * od;
-    c.globalAlpha = 0.95;
-    c.fillStyle = "#eafffb";
-    c.beginPath(); c.arc(px, py, r, 0, Math.PI * 2); c.fill();
-  });
-}
-
-function drawRing(c, w, h, col, t){
-  c.lineCap = "round"; c.translate(w/2, h/2); const R = Math.min(w, h)*0.34;
-  const spin = state.st === "thinking" ? 3 : 1;
-  for(let i = 0; i < 3; i++){
-    c.save(); c.rotate(t*0.0004*spin*(i%2 ? -1 : 1)*(i+1)); c.strokeStyle = col; c.globalAlpha = .75 - i*.18; c.lineWidth = 2.2;
-    c.setLineDash([R*0.12, R*0.05 + i*4]); c.beginPath(); c.arc(0, 0, R - i*14, 0, Math.PI*2); c.stroke(); c.restore();
+  for(let lon=0;lon<180;lon+=15){
+    c.beginPath();
+    for(let lat=-90;lat<=90;lat+=4){
+      const a=lon*Math.PI/180,b=lat*Math.PI/180;
+      const p=projectCore(Math.cos(b)*Math.cos(a),Math.sin(b),Math.cos(b)*Math.sin(a),yaw,pitch,R,cx,cy);
+      if(lat===-90)c.moveTo(p[0],p[1]);else c.lineTo(p[0],p[1]);
+    }
+    c.strokeStyle=col;c.lineWidth=.9*od;c.globalAlpha=.18;c.stroke();
   }
-  c.setLineDash([]); c.strokeStyle = "#f2b63d"; c.lineWidth = 4; c.globalAlpha = .95;
-  c.beginPath(); c.arc(0, 0, R*0.68, Math.PI*0.15, Math.PI*(0.15 + 0.9*(0.5 + 0.5*Math.sin(t*.0012)))); c.stroke();
-  const lv = state.level; c.globalAlpha = .9; c.strokeStyle = col; c.lineWidth = 2;
-  c.beginPath(); c.arc(0, 0, R*0.38 + lv*10, 0, Math.PI*2); c.stroke();
-  const g = c.createRadialGradient(0,0,0,0,0,R*0.36); g.addColorStop(0, col+"cc"); g.addColorStop(1, col+"10");
-  c.fillStyle = g; c.globalAlpha = .7; c.beginPath(); c.arc(0,0,R*0.36 + lv*8,0,Math.PI*2); c.fill();
-  c.globalAlpha = 1; c.fillStyle = "#eafffb"; c.font = `600 ${w*0.045}px ui-monospace,monospace`; c.textAlign = "center"; c.textBaseline = "middle";
-  c.fillText("J.A.R.V.I.S.", 0, 0);
+  for(const v of globeDots){
+    const p=projectCore(v[0],v[1],v[2],yaw,pitch,R,cx,cy);
+    if(p[2]<-.15)continue;
+    glowDot(c,p[0],p[1],Math.max(1,1.6*p[3]*od),col,.35+.55*(1+p[2])/2);
+  }
+  for(let k=0;k<3;k++){
+    const a=t*.00028*(k%2?-1:1)+k*1.8;
+    c.save();c.translate(cx,cy);c.rotate(a);
+    c.strokeStyle=k===1?"#f2b63d":col;c.globalAlpha=.68;c.lineWidth=1.4*od;
+    c.setLineDash([R*.12,R*.055]);c.beginPath();c.ellipse(0,0,R*(1.28+k*.13),R*(.42+k*.055),.32,0,TAU);c.stroke();
+    const sx=Math.cos(t*.001+k*2.1)*R*(1.28+k*.13), sy=Math.sin(t*.001+k*2.1)*R*(.42+k*.055);
+    glowDot(c,cx+sx,cy+sy,3.2*od,k===1?"#f2b63d":col,.95);
+    c.restore();
+  }
+  c.save();c.textAlign="center";c.fillStyle="#eafffb";c.font=`600 ${Math.max(10,w*.032)}px ui-monospace,monospace`;
+  c.globalAlpha=.9;c.fillText("J.A.R.V.I.S. // PLANETARY NETWORK",cx,cy+R*1.72);c.restore();
 }
 
-function drawFace(c, w, h, col, t){
-  c.translate(w/2, h/2); c.strokeStyle = col; c.fillStyle = col; c.lineWidth = 3;
-  c.beginPath(); c.arc(0, 0, Math.min(w, h)*0.34, 0, 7); c.globalAlpha = .4; c.stroke(); c.globalAlpha = 1;
-  const blink = (t % 4200) < 140 ? 0.12 : 1, ey = w*0.04*blink + 1;
-  [-1, 1].forEach(sx => { c.beginPath(); c.ellipse(sx*w*0.15, -w*0.08, w*0.045, ey*(state.st==="thinking"?0.6:1.2), 0, 0, 7); c.fill(); });
-  const open = state.speaking ? 4 + state.level*w*0.07 : (state.st==="thinking" ? 2 : 3);
-  c.beginPath(); c.moveTo(-w*0.14, w*0.15); c.quadraticCurveTo(0, w*0.15 + open*2 + (state.speaking?0:6), w*0.14, w*0.15);
-  if(state.speaking){ c.quadraticCurveTo(0, w*0.15 - open*1.2, -w*0.14, w*0.15); c.globalAlpha = .35; c.fill(); c.globalAlpha = 1; }
-  c.stroke();
+function drawWave(c,w,h,col,t){
+  const cx=w/2,cy=h/2,R=Math.min(w,h)*.31, yaw=t*.0002,pitch=.82;
+  const pulse=1+state.level*.12;
+  const aura=c.createRadialGradient(cx,cy,2,cx,cy,R*1.8);
+  aura.addColorStop(0,col+"35");aura.addColorStop(1,col+"00");
+  c.fillStyle=aura;c.fillRect(0,0,w,h);
+  for(let layer=5;layer>=0;layer--){
+    const baseR=R*(.34+layer*.115), phase=t*.002-layer*.7;
+    c.beginPath();
+    for(let i=0;i<=240;i++){
+      const a=i/240*TAU;
+      const wave=Math.sin(a*5+phase)*.10+Math.sin(a*9-phase*.7)*.035;
+      const rr=baseR*(1+wave*pulse);
+      const y=Math.sin(a*3+phase)*R*.10 + Math.cos(a*7-phase)*R*.035;
+      const p=projectCore(Math.cos(a)*rr/R,y/R,Math.sin(a)*rr/R,yaw,pitch,R,cx,cy);
+      if(i===0)c.moveTo(p[0],p[1]);else c.lineTo(p[0],p[1]);
+    }
+    c.closePath();c.strokeStyle=layer===0?"#eafffb":col;c.globalAlpha=.25+layer*.075;
+    c.lineWidth=(layer===0?2.5:1.2)*od;c.stroke();
+  }
+  for(let strip=0;strip<18;strip++){
+    const a=strip/18*TAU+t*.00018;
+    c.beginPath();
+    for(let j=0;j<=90;j++){
+      const u=j/90, rr=R*(.18+u*.78);
+      const ang=a+u*.65;
+      const yy=(Math.sin(u*TAU*2.4-t*.003+strip*.42)*.16+
+        Math.cos(u*TAU*4+t*.002)*.045)*pulse;
+      const p=projectCore(Math.cos(ang)*rr/R,yy,Math.sin(ang)*rr/R,yaw,pitch,R,cx,cy);
+      if(j===0)c.moveTo(p[0],p[1]);else c.lineTo(p[0],p[1]);
+    }
+    c.strokeStyle=strip%3===0?"#f2b63d":col;c.globalAlpha=.38;c.lineWidth=1.35*od;c.stroke();
+  }
+  const coreR=R*(.16+.025*Math.sin(t*.003));
+  const g=c.createRadialGradient(cx-coreR*.25,cy-coreR*.3,1,cx,cy,coreR*1.5);
+  g.addColorStop(0,"#ffffff");g.addColorStop(.22,col);g.addColorStop(1,col+"00");
+  c.globalAlpha=.88;c.fillStyle=g;c.beginPath();c.arc(cx,cy,coreR*1.5,0,TAU);c.fill();
+  c.globalAlpha=.8;c.strokeStyle="#eafffb";c.lineWidth=1.4*od;
+  c.beginPath();c.ellipse(cx,cy,coreR*1.65,coreR*.65,t*.0005,0,TAU);c.stroke();
+  c.save();c.textAlign="center";c.fillStyle="#eafffb";c.font=`600 ${Math.max(10,w*.032)}px ui-monospace,monospace`;
+  c.globalAlpha=.9;c.fillText("WAVE CORE // RESONANCE FIELD",cx,cy+R*1.55);c.restore();
 }
 
-const CORE_FILES = { voice:"cores/voice.png", ring:"cores/ring.png" };
+const CORE_FILES = { voice:"cores/voice.png" };
 const cores = {};
 function loadCore(mode){
   const img = new Image();
@@ -405,7 +525,7 @@ function loadCore(mode){
     cores[mode] = c;
   };
   img.onerror = () => {
-    if(state.mode === mode) setMode("cube");
+    if(state.mode === mode) setMode("ring");
   };
   img.src = CORE_FILES[mode];
 }
@@ -431,11 +551,16 @@ function drawPicture(c, w, h, col, t, key){
 }
 
 function setMode(m){
-  state.mode = m;
-  document.body.classList.toggle("imgcore", !!CORE_FILES[m]);
-  document.querySelectorAll(".pill.mode").forEach(x => x.classList.toggle("on", x.dataset.mode === m));
+  const requested = String(m || "ring").toLowerCase();
+  const aliases = { ring:"ring", classic:"ring", virus:"virus", cube:"virus", wave:"wave", face:"wave", voice:"voice" };
+  state.mode = aliases[requested] || "ring";
+  document.body.classList.toggle("imgcore", !!CORE_FILES[state.mode]);
+  document.querySelectorAll(".pill.mode").forEach(x => {
+    const buttonMode = aliases[String(x.dataset.mode || "").toLowerCase()] || String(x.dataset.mode || "").toLowerCase();
+    x.classList.toggle("on", buttonMode === state.mode);
+  });
   od = fit(orb);
-  try{ localStorage.setItem("jarvis-core", m); }catch(e){}
+  try{ localStorage.setItem("jarvis-core", state.mode); }catch(e){}
 }
 
 function orbLoop(t){
@@ -443,12 +568,12 @@ function orbLoop(t){
   const w = orb.width, h = orb.height; oc.setTransform(1,0,0,1,0,0); oc.clearRect(0,0,w,h); oc.save();
   const col = stCol();
   if(CORE_FILES[state.mode]) drawPicture(oc, w, h, col, t, state.mode);
-  else ({classic:drawRing, cube:drawCube, face:drawFace}[state.mode] || drawCube)(oc, w, h, col, t);
+  else ({ring:drawDigitalWorld, virus:drawCube, wave:drawWave}[state.mode] || drawDigitalWorld)(oc, w, h, col, t);
   oc.restore();
   requestAnimationFrame(orbLoop);
 }
 requestAnimationFrame(orbLoop);
-setMode("cube");
+setMode("ring");
 
 /* ---------------------------------------------------------- knowledge graph */
 const gc = $("#graph"), g = gc.getContext("2d");
@@ -656,21 +781,28 @@ function isClosedFist(lm){
   return curled >= 4;
 }
 
-(function handLoop(lastTs = 0){
-  requestAnimationFrame(ts => handLoop(ts));
+let handLastVideoTime = -1;
+function handLoop(ts = 0){
+  requestAnimationFrame(handLoop);
   if(!hCtx || !hCanvas) return;
   hCtx.clearRect(0, 0, hCanvas.width, hCanvas.height);
 
   const camEl = document.getElementById("cam");
-  if(!handEnabled || !camEl || camEl.readyState < 2) return;
+  if(!handEnabled || !camEl || camEl.readyState < 2){
+    handLastVideoTime = -1;
+    window.__prevTwoHandDist = null;
+    return;
+  }
 
   ensureHandLandmarker();
-  if(!handLandmarker || ts === lastTs) return;
+  if(!handLandmarker || camEl.currentTime === handLastVideoTime) return;
+  handLastVideoTime = camEl.currentTime;
 
   let res;
   try{ res = handLandmarker.detectForVideo(camEl, ts); }catch(_){ return; }
 
   const hands = (res && res.landmarks) || [];
+  const now = Date.now();
 
   if(hands.length >= 2 && isClosedFist(hands[0]) && isClosedFist(hands[1]) && now > gestureCooldown){
     gestureCooldown = now + 1100;
@@ -679,16 +811,14 @@ function isClosedFist(lm){
     spawnArParticles("#ff5a5a", 48);
   }
 
-  const now = Date.now();
-
   if(hands.length >= 2){
     const p1 = hands[0][9], p2 = hands[1][9];
     const dist = Math.hypot(p1.x - p2.x, p1.y - p2.y);
     if(typeof window.__prevTwoHandDist === "number"){
       const delta = (dist - window.__prevTwoHandDist) * 2.6;
       const card = $("#doc-card");
-      if(card && card.classList.contains("open")){
-        setDocWindowScale(docWindowScale + delta);
+      if(card && card.classList.contains("open") && typeof window.onJarvisTwoHandDelta === "function"){
+        window.onJarvisTwoHandDelta(delta);
       }
     }
     window.__prevTwoHandDist = dist;
@@ -697,7 +827,6 @@ function isClosedFist(lm){
   }
 
   for(const lm of hands){
-
     if(isOpenPalm(lm) && now > palmCooldown){
       palmCooldown = now + 900;
       spawnArParticles("#3df2d0", 36);
@@ -745,8 +874,8 @@ function isClosedFist(lm){
       triggerGestureClick(ix, iy);
     }
   }
-})();
-
+}
+requestAnimationFrame(handLoop);
 
 let scene3dData = { house: null, tasks: [] };
 const s3Canvas = document.getElementById("scene3d");
@@ -833,7 +962,6 @@ function drawBox3D(ctx, pos, size, color, yaw, pitch, scale, cx, cy, alpha = 0.2
     s3Ctx.restore();
   }
 
-
   if(arModeObj || arParticles.length){
     drawBox3D(s3Ctx, [0, 0, 0], [2.4, 2.2, 2.2], "#eafffb", yaw, pitch, scale, cx, cy, 0.05);
     for(let i = arParticles.length - 1; i >= 0; i--){
@@ -864,7 +992,6 @@ function drawBox3D(ctx, pos, size, color, yaw, pitch, scale, cx, cy, alpha = 0.2
     s3Ctx.restore();
   });
 })();
-
 
 let scene3dZoom = 1.0;
 
@@ -898,7 +1025,6 @@ async function enableWebcamFor3D(){
   return ok;
 }
 
-
 let panel3DOffset = { x: 0, y: 0 };
 let draggingPanel3D = false;
 let lastPinchPos = null;
@@ -919,8 +1045,7 @@ function updatePinchMove(ix, iy, pinched){
   }
 }
 
-
-let arModeObj = null; // 'flowers' | 'dragon' | 'butterfly' | 'tree' | 'house'
+let arModeObj = null;
 let arCycleIdx = 0;
 let arParticles = [];
 let gestureCooldown = 0;
@@ -997,20 +1122,7 @@ function isLGesture(lm){
   return idxExt && thmExt &&
          !fingerExtended(lm, 12, 10) &&
          !fingerExtended(lm, 16, 14) &&
-         !fingerExtended(lm, 20, 20 * 0 + 18);
-}
-
-
-let docWindowScale = 1.0;
-
-function setDocWindowScale(s){
-  docWindowScale = Math.max(0.6, Math.min(1.85, s));
-  const card = $("#doc-card");
-  if(card) card.style.setProperty("--doc-scale", String(docWindowScale));
-  const handsEl = $("#t-hands");
-  if(handsEl && handsEl.lastElementChild && card && card.classList.contains("open")){
-    handsEl.lastElementChild.textContent = `on (${Math.round(docWindowScale * 100)}%)`;
-  }
+         !fingerExtended(lm, 20, 18);
 }
 
 function openFloatingWindow(title, bodyText){
@@ -1020,72 +1132,20 @@ function openFloatingWindow(title, bodyText){
   if(!card || !tEl || !bEl) return;
   tEl.textContent = title || "JARVIS WINDOW";
   bEl.textContent = bodyText || "";
-  setDocWindowScale(1.0);
+  window.resetJarvisDocScale?.();
+  card.style.setProperty("--doc-scale", "1");
   card.classList.add("open");
 }
+
+window.openJarvisDocWindow = openFloatingWindow;
+window.openDocWindow = openFloatingWindow;
+window.openFloatingWindow = openFloatingWindow;
 
 if($("#doc-close")){
   $("#doc-close").onclick = () => {
     const card = $("#doc-card");
     if(card) card.classList.remove("open");
   };
-}
-
-
-if(typeof window.__jarvisDocHookInstalled === "undefined"){
-  window.__jarvisDocHookInstalled = true;
-  const __baseSay = typeof say === "function" ? say : null;
-  if(__baseSay){
-    say = function(text, cls){
-      const node = __baseSay(text, cls);
-      if(typeof text === "string" && typeof window.openJarvisDocWindow === "function"){
-        if(text.startsWith("I wrote an email to ")){
-          window.openJarvisDocWindow("EMAIL DRAFT", text);
-        }else if(/^Created file /i.test(text) || /^Wrote file /i.test(text)){
-          window.openJarvisDocWindow("CREATED FILE", text);
-        }
-      }
-      return node;
-    };
-  }
-}
-
-
-if(!window.__liveDocWindowHook){
-  window.__liveDocWindowHook = true;
-  const __origSay = typeof say === "function" ? say : null;
-  if(__origSay){
-    say = function(text, cls){
-      const el = __origSay(text, cls);
-      if(typeof text === "string" && typeof window.openJarvisDocWindow === "function"){
-        if(text.startsWith("I wrote an email to ")){
-          window.openJarvisDocWindow("EMAIL DRAFT", text);
-        }else if(/^(Created|Wrote|Saved) file /i.test(text)){
-          window.openJarvisDocWindow("CREATED FILE", text);
-        }
-      }
-      return el;
-    };
-  }
-}
-
-
-if(!window.__docWindowEventHook){
-  window.__docWindowEventHook = true;
-  const __sayFn = typeof say === "function" ? say : null;
-  if(__sayFn){
-    say = function(text, cls){
-      const out = __sayFn(text, cls);
-      if(typeof text === "string" && typeof window.openDocWindow === "function"){
-        if(/^I wrote an email to /i.test(text) || /^Draft /i.test(text)){
-          window.openDocWindow("EMAIL DRAFT", text);
-        }else if(/^(Created|Wrote|Saved|Updated) (a )?(file|note) /i.test(text)){
-          window.openDocWindow("CREATED FILE", text);
-        }
-      }
-      return out;
-    };
-  }
 }
 
 loadStatus(); refreshGraph(); graphLoop(); setInterval(refreshGraph, 20000);

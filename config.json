@@ -1,3 +1,4 @@
+
 {
   "host": "127.0.0.1",
   "port": 8765,
@@ -5,7 +6,7 @@
   "model": "qwen3.5:0.8b",
   "assistant_name": "Jarvis",
   "user_name": "boss",
-  "temperature": 0.6,
-  "max_context_notes": 4,
+  "temperature": 0.5,
+  "max_context_notes": 2,
   "open_browser": true
 }
